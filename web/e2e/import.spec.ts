@@ -187,3 +187,51 @@ test('reader với truyện bản dịch có sẵn: nhãn, không dịch, không
 	expect(calls).toEqual([]);
 	await page.request.delete(`/api/novels/${id}?confirm=true`, { headers: { 'X-Requested-With': 'e2e' } });
 });
+
+test('tìm dòng trong chương khi xem trước: tìm, tách liên tiếp, xoá tìm kiếm', async ({ page }, info) => {
+	const filler = Array.from({ length: 210 }, (_, i) => `Đoạn văn thường ${i + 1}.`).join('\n');
+	const text = [
+		'Chương 1: Mở đầu dài',
+		filler,
+		'Đoạn trước mục tiêu một.',
+		'Mục tiêu tách: phần hai',
+		'Đoạn sau mục tiêu một.',
+		'Đoạn giữa hai mục tiêu.',
+		'Mục tiêu tách: phần ba',
+		'Đoạn sau mục tiêu hai.'
+	].join('\n');
+
+	await login(page);
+	const dialog = await openPreview(page, `timdong-${info.project.name}`, text);
+
+	await dialog.getByRole('button', { name: 'Xem các dòng của chương 1' }).click();
+	const searchInput = dialog.getByLabel('Tìm dòng trong chương');
+	await expect(searchInput).toBeVisible();
+
+	await searchInput.fill('Mục tiêu tách');
+	await expect(dialog.getByText('Tìm thấy 2 dòng')).toBeVisible();
+	await expect(dialog.locator('.match')).toHaveCount(2);
+	await expect(dialog.locator('.match').first()).toContainText('Đoạn trước mục tiêu một.');
+	await expect(dialog.locator('.match').first()).toContainText('Đoạn sau mục tiêu một.');
+	await expectNoHorizontalScroll(page);
+	await expectTouchTargets(page, 'dialog button');
+
+	// Tách tại kết quả đầu tiên: giữ chương mới mở và giữ từ khoá tìm kiếm cho kết quả còn lại
+	await dialog.getByRole('button', { name: 'Tách chương tại dòng: Mục tiêu tách: phần hai' }).click();
+	await expect(dialog.getByText(/2\s+chương/)).toBeVisible();
+	await expect(searchInput).toHaveValue('Mục tiêu tách');
+	await expect(dialog.getByText('Tìm thấy 1 dòng')).toBeVisible();
+	await expect(dialog.locator('.match')).toHaveCount(1);
+
+	// Tách liên tiếp tại kết quả thứ hai
+	await dialog.getByRole('button', { name: 'Tách chương tại dòng: Mục tiêu tách: phần ba' }).click();
+	await expect(dialog.getByText(/3\s+chương/)).toBeVisible();
+	await expect(dialog.getByText('Không tìm thấy dòng nào khớp.')).toBeVisible();
+
+	// Xoá tìm kiếm quay lại danh sách dòng bình thường
+	await dialog.getByRole('button', { name: 'Xoá tìm kiếm' }).click();
+	await expect(searchInput).toHaveValue('');
+	await expect(dialog.locator('.line')).not.toHaveCount(0);
+
+	await dialog.getByRole('button', { name: 'Huỷ' }).click();
+});

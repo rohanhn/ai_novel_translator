@@ -2,12 +2,19 @@
 	// Màn xem trước import (spec web-reader "Import preview screen", "Adjust chapters in the
 	// preview"). Mọi chỉnh sửa gửi tập ranh giới lên server; server tính lại chương + cảnh báo.
 	import { SvelteMap } from 'svelte/reactivity';
-	import type { ImportChapter, ImportLang, ImportPreview, Novel } from '../types.js';
+	import type {
+		ImportChapter,
+		ImportLang,
+		ImportLineSearchResult,
+		ImportPreview,
+		Novel
+	} from '../types.js';
 	import {
 		adjustImport,
 		commitImport,
 		importLines,
 		isExpired,
+		searchImportLines,
 		uploadErrorMessage
 	} from './imports.js';
 
@@ -41,6 +48,15 @@
 	// Dòng của chương đang mở rộng, theo start_line của chương.
 	let expanded = $state<number | null>(null);
 	const loaded = new SvelteMap<number, { start: number; lines: string[]; done: boolean }>();
+	let searchQuery = $state('');
+	let searchResult = $state<ImportLineSearchResult | null>(null);
+	let searching = $state(false);
+	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+	let searchSeq = 0;
+
+	$effect(() => () => {
+		if (searchTimer) clearTimeout(searchTimer);
+	});
 
 	const keepFront = $derived(preview.front_matter ? preview.front_matter.keep : null);
 	const boundarySet = $derived(new Set(preview.boundaries));
@@ -56,14 +72,83 @@
 		else error = uploadErrorMessage(err);
 	}
 
-	async function apply(boundaries: number[], keep: boolean | null, done: string) {
+	function resetSearch() {
+		if (searchTimer) {
+			clearTimeout(searchTimer);
+			searchTimer = null;
+		}
+		searchSeq++;
+		searchQuery = '';
+		searchResult = null;
+		searching = false;
+	}
+
+	async function runSearch(ch: ImportChapter, q: string) {
+		const seq = ++searchSeq;
+		const first = boundarySet.has(ch.start_line) ? ch.start_line + 1 : ch.start_line;
+		searching = true;
+		error = '';
+		try {
+			const res = await searchImportLines(preview.id, q, first, ch.end_line);
+			if (seq !== searchSeq) return;
+			searchResult = res;
+		} catch (err) {
+			if (seq !== searchSeq) return;
+			fail(err);
+		} finally {
+			if (seq === searchSeq) searching = false;
+		}
+	}
+
+	function onSearchInput(ch: ImportChapter) {
+		if (searchTimer) {
+			clearTimeout(searchTimer);
+			searchTimer = null;
+		}
+		const q = searchQuery.trim();
+		if (!q) {
+			searchSeq++;
+			searchResult = null;
+			searching = false;
+			if (!loaded.has(ch.start_line)) void loadMore(ch);
+			return;
+		}
+		searching = true;
+		searchTimer = setTimeout(() => {
+			searchTimer = null;
+			void runSearch(ch, q);
+		}, 200);
+	}
+
+	function clearSearch(ch: ImportChapter) {
+		resetSearch();
+		if (!loaded.has(ch.start_line)) void loadMore(ch);
+	}
+
+	async function apply(
+		boundaries: number[],
+		keep: boolean | null,
+		done: string,
+		keepSearchAtLine?: number
+	) {
 		busy = true;
 		error = '';
 		try {
 			preview = await adjustImport(preview.id, boundaries, keep);
 			loaded.clear();
-			expanded = null;
 			status = done;
+			const nextCh =
+				keepSearchAtLine != null
+					? shown.find((c) => c.start_line === keepSearchAtLine)
+					: undefined;
+			if (nextCh && searchQuery.trim()) {
+				expanded = keepSearchAtLine!;
+				searchResult = null;
+				await runSearch(nextCh, searchQuery.trim());
+			} else {
+				expanded = null;
+				resetSearch();
+			}
 		} catch (err) {
 			fail(err);
 		} finally {
@@ -80,10 +165,12 @@
 	}
 
 	function splitAt(line: number, text: string) {
+		const keepSearch = searchQuery.trim().length > 0 ? line : undefined;
 		apply(
 			[...preview.boundaries, line].sort((a, b) => a - b),
 			keepFront,
-			`Đã tách chương mới tại "${text.trim().slice(0, 40)}".`
+			`Đã tách chương mới tại "${text.trim().slice(0, 40)}".`,
+			keepSearch
 		);
 	}
 
@@ -98,9 +185,11 @@
 	async function toggleLines(ch: ImportChapter) {
 		if (expanded === ch.start_line) {
 			expanded = null;
+			resetSearch();
 			return;
 		}
 		expanded = ch.start_line;
+		resetSearch();
 		if (!loaded.has(ch.start_line)) await loadMore(ch);
 	}
 
@@ -256,7 +345,56 @@
 				</div>
 				{#if expanded === ch.start_line}
 					<div class="lines">
-						{#if !lines}
+						<div class="lines-search">
+							<input
+								type="text"
+								class="field search-input"
+								bind:value={searchQuery}
+								oninput={() => onSearchInput(ch)}
+								placeholder="Tìm dòng trong chương..."
+								aria-label="Tìm dòng trong chương"
+							/>
+							{#if searchQuery}
+								<button
+									type="button"
+									class="btn btn-ghost search-clear"
+									aria-label="Xoá tìm kiếm"
+									onclick={() => clearSearch(ch)}>Xoá</button
+								>
+							{/if}
+						</div>
+						{#if searchQuery.trim()}
+							{#if searching}
+								<p class="hint">Đang tìm…</p>
+							{:else if searchResult}
+								<p class="meta search-count">
+									{#if searchResult.total === 0}
+										Không tìm thấy dòng nào khớp.
+									{:else if searchResult.truncated}
+										Tìm thấy {fmt(searchResult.total)} dòng (hiển thị {fmt(searchResult.matches.length)} kết quả đầu)
+									{:else}
+										Tìm thấy {fmt(searchResult.total)} dòng
+									{/if}
+								</p>
+								{#each searchResult.matches as m (m.line)}
+									<div class="match">
+										<div class="match-body">
+											<span class="line-num">Dòng {m.line + 1}</span>
+											{#if m.prev?.trim()}<span class="ctx">{m.prev}</span>{/if}
+											<span class="match-text">{m.text}</span>
+											{#if m.next?.trim()}<span class="ctx">{m.next}</span>{/if}
+										</div>
+										<button
+											type="button"
+											class="btn btn-ghost split"
+											disabled={busy}
+											aria-label="Tách chương tại dòng: {m.text.trim().slice(0, 40)}"
+											onclick={() => splitAt(m.line, m.text)}>Tách chương tại đây</button
+										>
+									</div>
+								{/each}
+							{/if}
+						{:else if !lines}
 							<p class="hint">Đang tải…</p>
 						{:else}
 							{#each lines.lines as text, i (lines.start + i)}
@@ -470,6 +608,58 @@
 		flex: 1 1 14em;
 		min-width: 0;
 		overflow-wrap: anywhere;
+	}
+	.lines-search {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		margin-bottom: 6px;
+	}
+	.search-input {
+		flex: 1 1 0;
+		min-width: 0;
+		width: 100%;
+	}
+	.search-clear {
+		flex: none;
+		min-height: var(--touch);
+		min-width: var(--touch);
+		padding: 0 12px;
+		font-size: 13px;
+	}
+	.search-count {
+		margin: 0 0 4px;
+	}
+	.match {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 4px 8px;
+		padding: 6px 0;
+		border-bottom: 1px solid var(--line);
+	}
+	.match:last-child {
+		border-bottom: none;
+	}
+	.match-body {
+		flex: 1 1 14em;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		overflow-wrap: anywhere;
+	}
+	.line-num {
+		font-size: 12px;
+		color: var(--ink-muted);
+	}
+	.ctx {
+		font-size: 12px;
+		color: var(--ink-muted);
+	}
+	.match-text {
+		color: var(--ink);
 	}
 	.actions {
 		flex: none;

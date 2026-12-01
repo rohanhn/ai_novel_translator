@@ -78,6 +78,17 @@ export type ImportPreview = {
 	warnings: SplitWarning[];
 };
 export type ImportLang = 'zh' | 'vi';
+export type ImportLineMatch = {
+	line: number;
+	text: string;
+	prev: string | null;
+	next: string | null;
+};
+export type ImportLineSearchResult = {
+	matches: ImportLineMatch[];
+	total: number;
+	truncated: boolean;
+};
 
 // Cập nhật chương từ TXT (spec chapter-update).
 export type UpdateMode = 'append' | 'replace';

@@ -2,6 +2,7 @@
 import { ApiError, api, del, get, post, put } from '../api.js';
 import type {
 	ImportLang,
+	ImportLineSearchResult,
 	ImportPreview,
 	Novel,
 	UpdateMode,
@@ -34,6 +35,22 @@ export function importLines(id: string, start: number, count: number) {
 	return get<{ start: number; lines: string[] }>(
 		`/api/imports/${id}/lines?start=${start}&count=${Math.min(count, 500)}`
 	);
+}
+
+export function searchImportLines(
+	id: string,
+	q: string,
+	start: number,
+	end: number,
+	limit = 50
+): Promise<ImportLineSearchResult> {
+	const params = new URLSearchParams({
+		q,
+		start: String(start),
+		end: String(end),
+		limit: String(limit)
+	});
+	return get<ImportLineSearchResult>(`/api/imports/${id}/lines/search?${params}`);
 }
 
 export function commitImport(
