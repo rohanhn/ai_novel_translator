@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ...application.chapter_update import ProgressMove, UpdatePreview, UpdateResult
-from ...application.imports import Draft
+from ...application.imports import Draft, LineMatch, LineSearchResult
 from ...domain.chapter_merge import EntryKind, StoredRef
 from ...domain.chapter_split import SplitWarning
 from ...domain.models import (
@@ -366,6 +366,31 @@ class UpdateResultOut(BaseModel):
 class ImportLinesOut(BaseModel):
     start: int
     lines: list[str]
+
+
+class LineMatchOut(BaseModel):
+    line: int
+    text: str
+    prev: str | None
+    next: str | None
+
+    @classmethod
+    def of(cls, m: LineMatch) -> LineMatchOut:
+        return cls(line=m.line, text=m.text, prev=m.prev, next=m.next)
+
+
+class ImportLineSearchOut(BaseModel):
+    matches: list[LineMatchOut]
+    total: int
+    truncated: bool
+
+    @classmethod
+    def of(cls, r: LineSearchResult) -> ImportLineSearchOut:
+        return cls(
+            matches=[LineMatchOut.of(m) for m in r.matches],
+            total=r.total,
+            truncated=r.truncated,
+        )
 
 
 class NovelDetailsIn(BaseModel):

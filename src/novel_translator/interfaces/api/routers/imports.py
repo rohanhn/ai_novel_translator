@@ -10,6 +10,7 @@ from ....container import Container, get_container
 from ..schemas import (
     ImportAdjustIn,
     ImportCommitIn,
+    ImportLineSearchOut,
     ImportLinesOut,
     ImportPreview,
     NovelOut,
@@ -47,6 +48,20 @@ def adjust(draft_id: str, body: ImportAdjustIn, c: Container = Depends(get_conta
 def lines(draft_id: str, start: int = Query(0, ge=0), count: int = Query(200, ge=1, le=500),
           c: Container = Depends(get_container)):
     return ImportLinesOut(start=start, lines=c.imports.lines(draft_id, start, count))
+
+
+@router.get("/{draft_id}/lines/search", response_model=ImportLineSearchOut)
+def search_lines(
+    draft_id: str,
+    q: str = Query(..., min_length=1),
+    start: int = Query(0, ge=0),
+    end: int | None = Query(None, ge=0),
+    limit: int = Query(50, ge=1, le=100),
+    c: Container = Depends(get_container),
+):
+    return ImportLineSearchOut.of(
+        c.imports.search_lines(draft_id, q, start=start, end=end, limit=limit)
+    )
 
 
 @router.post("/{draft_id}/commit", response_model=NovelOut, status_code=201)

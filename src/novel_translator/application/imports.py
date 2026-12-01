@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import secrets
 import threading
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,33 @@ from .services import ImportResult, InvalidOperationError, LibraryService
 DRAFT_TTL = timedelta(minutes=60)
 MAX_DRAFTS = 3
 MAX_LINES_PER_REQUEST = 500
+MAX_SEARCH_LIMIT = 100
+
+
+def _fold_search_text(text: str) -> str:
+    """Chuẩn hóa NFC, casefold và bỏ dấu tiếng Việt (kể cả đ/Đ -> d) để tìm kiếm."""
+    folded = unicodedata.normalize("NFC", text).casefold()
+    nfd = unicodedata.normalize("NFD", folded)
+    return "".join(
+        "d" if ch == "đ" else ch
+        for ch in nfd
+        if unicodedata.category(ch) != "Mn"
+    )
+
+
+@dataclass(frozen=True)
+class LineMatch:
+    line: int
+    text: str
+    prev: str | None
+    next: str | None
+
+
+@dataclass(frozen=True)
+class LineSearchResult:
+    matches: list[LineMatch]
+    total: int
+    truncated: bool
 
 
 def _utcnow() -> datetime:
@@ -115,6 +143,58 @@ class ImportDraftService:
         with self._lock:
             d = self._take(draft_id)
             return d.lines[start:start + min(count, MAX_LINES_PER_REQUEST)]
+
+    def search_lines(
+        self,
+        draft_id: str,
+        query: str,
+        start: int = 0,
+        end: int | None = None,
+        limit: int = 50,
+    ) -> LineSearchResult:
+        """Tìm dòng khớp `query` (không phân biệt hoa/thường và dấu tiếng Việt) trong `[start, end)`."""
+        stripped = query.strip()
+        if not stripped:
+            raise ValueError("Từ khóa tìm kiếm không được để trống.")
+        if start < 0:
+            raise ValueError("start phải ≥ 0.")
+        if limit < 1:
+            raise ValueError("limit phải ≥ 1.")
+        if end is not None and end < start:
+            raise ValueError("end phải ≥ start.")
+
+        capped_limit = min(limit, MAX_SEARCH_LIMIT)
+        needle = _fold_search_text(stripped)
+
+        with self._lock:
+            d = self._take(draft_id)
+            all_lines = d.lines
+
+        actual_end = len(all_lines) if end is None else min(end, len(all_lines))
+        matches: list[LineMatch] = []
+        total = 0
+        prev_non_empty: str | None = None
+
+        for i in range(start, actual_end):
+            line = all_lines[i]
+            if not line.strip():
+                continue
+            if needle in _fold_search_text(line):
+                total += 1
+                if len(matches) < capped_limit:
+                    nxt: str | None = None
+                    for j in range(i + 1, actual_end):
+                        if all_lines[j].strip():
+                            nxt = all_lines[j]
+                            break
+                    matches.append(LineMatch(line=i, text=line, prev=prev_non_empty, next=nxt))
+            prev_non_empty = line
+
+        return LineSearchResult(
+            matches=matches,
+            total=total,
+            truncated=total > len(matches),
+        )
 
     def commit(self, draft_id: str, title: str | None, lang: str | None,
                boundaries: list[int], keep_front_matter: bool | None = None) -> ImportResult:
