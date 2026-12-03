@@ -159,3 +159,115 @@ def test_chinese_upload_still_translatable(api_client):
     assert r.json()["pretranslated"] is False
     nid = r.json()["id"]
     assert api_client.post(f"/api/novels/{nid}/chapters/1/translate", json={}).status_code == 202
+
+
+# --- GET /api/imports/{draft_id}/lines/search -------------------------------------------------
+
+SEARCH_TEXT = (
+    "Mở đầu\n"
+    "\n"
+    "Chương 493: Đỉnh núi\n"
+    "   \n"
+    "Đoạn một về Trần Bình An.\n"
+    "\n"
+    "Chương 494: Hạ sơn\n"
+    "Đoạn hai về kiếm tu.\n"
+    "Chương 495: Hết"
+)
+
+
+def test_search_lines_vietnamese_diacritics_and_blank_skip(api_client):
+    p = _preview(api_client, text=SEARCH_TEXT, name="search.txt")
+    # Không phân biệt hoa/thường và dấu tiếng Việt, kể cả đ/Đ -> d
+    r = api_client.get(f"/api/imports/{p['id']}/lines/search", params={"q": "chuong 493"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "matches": [{
+            "line": 2,
+            "text": "Chương 493: Đỉnh núi",
+            "prev": "Mở đầu",
+            "next": "Đoạn một về Trần Bình An.",
+        }],
+        "total": 1,
+        "truncated": False,
+    }
+
+    # Kiểm tra đ/Đ -> d và bỏ qua dòng trắng
+    r2 = api_client.get(f"/api/imports/{p['id']}/lines/search", params={"q": "doan"})
+    assert r2.status_code == 200
+    assert [m["line"] for m in r2.json()["matches"]] == [4, 7]
+    assert r2.json()["matches"][0]["prev"] == "Chương 493: Đỉnh núi"
+    assert r2.json()["matches"][0]["next"] == "Chương 494: Hạ sơn"
+
+
+def test_search_lines_bounded_context_and_pagination(api_client):
+    p = _preview(api_client, text=SEARCH_TEXT, name="search.txt")
+    # Giới hạn [start, end) làm prev/next không vượt ra ngoài cửa sổ
+    r = api_client.get(
+        f"/api/imports/{p['id']}/lines/search",
+        params={"q": "chuong", "start": 2, "end": 7, "limit": 1},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 2
+    assert body["truncated"] is True
+    assert body["matches"] == [{
+        "line": 2,
+        "text": "Chương 493: Đỉnh núi",
+        "prev": None,  # "Mở đầu" nằm ở dòng 0 < start=2
+        "next": "Đoạn một về Trần Bình An.",
+    }]
+
+    # Khi end cắt ngay sau dòng khớp, next là None
+    r_end = api_client.get(
+        f"/api/imports/{p['id']}/lines/search",
+        params={"q": "chuong 494", "start": 5, "end": 7},
+    )
+    assert r_end.status_code == 200
+    assert r_end.json()["matches"] == [{
+        "line": 6,
+        "text": "Chương 494: Hạ sơn",
+        "prev": None,  # dòng 5 là dòng trắng
+        "next": None,  # dòng 7 nằm ngoài end=7
+    }]
+
+
+def test_search_lines_validation_and_expired(api_client, container):
+    p = _preview(api_client, text=SEARCH_TEXT, name="search.txt")
+    did = p["id"]
+
+    # Query params không hợp lệ -> 422 / 400
+    assert api_client.get(f"/api/imports/{did}/lines/search", params={"q": ""}).status_code == 422
+    assert api_client.get(f"/api/imports/{did}/lines/search", params={"q": "   "}).status_code == 400
+    assert api_client.get(
+        f"/api/imports/{did}/lines/search", params={"q": "chuong", "start": -1}
+    ).status_code == 422
+    assert api_client.get(
+        f"/api/imports/{did}/lines/search", params={"q": "chuong", "limit": 0}
+    ).status_code == 422
+    assert api_client.get(
+        f"/api/imports/{did}/lines/search", params={"q": "chuong", "limit": 101}
+    ).status_code == 422
+    assert api_client.get(
+        f"/api/imports/{did}/lines/search", params={"q": "chuong", "start": 5, "end": 3}
+    ).status_code == 400
+
+    # Service-level validation + cap limit=100
+    with pytest.raises(ValueError):
+        container.imports.search_lines(did, "   ")
+    with pytest.raises(ValueError):
+        container.imports.search_lines(did, "chuong", start=-1)
+    with pytest.raises(ValueError):
+        container.imports.search_lines(did, "chuong", limit=0)
+    with pytest.raises(ValueError):
+        container.imports.search_lines(did, "chuong", start=5, end=2)
+
+    many_lines = "\n".join(f"Chương {i}" for i in range(120))
+    big = _preview(api_client, text=many_lines, name="many.txt")
+    res = container.imports.search_lines(big["id"], "chuong", limit=500)
+    assert len(res.matches) == 100 and res.total == 120 and res.truncated is True
+
+    # Draft đã xóa / hết hạn -> 410
+    api_client.delete(f"/api/imports/{did}")
+    r_exp = api_client.get(f"/api/imports/{did}/lines/search", params={"q": "chuong"})
+    assert r_exp.status_code == 410 and r_exp.json()["code"] == "draft_expired"
